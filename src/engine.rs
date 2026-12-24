@@ -275,6 +275,7 @@ pub fn analyze_folder(cfg: &RunConfig, stop: &Arc<AtomicBool>, mut on_event: imp
     let present: std::collections::HashSet<&str> = items.iter().map(|i| i.rel.as_str()).collect();
     state.files.retain(|k, _| present.contains(k.as_str()));
     state.overrides.retain(|k, _| present.contains(k.as_str()));
+    state.separated.retain(|k| present.contains(k.as_str()));
 
     // The face models load once, here; without them the run goes on without the eye check.
     let eyes = cfg.eyes

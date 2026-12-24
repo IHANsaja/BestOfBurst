@@ -12,6 +12,9 @@ use super::textures::Loaded;
 use super::theme::{self, Btn};
 use crate::rank::Status;
 
+/// Height of the decision buttons at the foot of the side panel.
+const BUTTONS_H: f32 = 236.0;
+
 pub fn show(app: &mut BestOfBurstApp, ui: &mut Ui) {
     run_view(app, ui, view);
 }
@@ -35,6 +38,23 @@ fn keep_and_next(rv: &mut Review) -> Nav {
             Nav::To(Screen::Review)
         }
     }
+}
+
+/// Take the photo on screen out of its burst and stay with the burst, or put it back and follow
+/// it there. When the burst has nothing left to compare, go back to the sheet.
+fn toggle_separated(app: &mut BestOfBurstApp, rv: &mut Review, idx: usize) -> Nav {
+    let old = rv.ranking.entries[idx].group;
+    let Some(msg) = rv.toggle_separated(idx) else { return Nav::Stay };
+    app.flash(msg, false);
+    let new = rv.ranking.entries[idx].group;
+    let stay = if rv.is_separated(idx) { old } else { new };
+    if rv.members(stay).len() < 2 {
+        rv.selected = Some(idx);
+        rv.focus = None;
+        return Nav::To(Screen::Review);
+    }
+    rv.open_focus(stay, Some(idx));
+    Nav::Stay
 }
 
 fn view(app: &mut BestOfBurstApp, rv: &mut Review, ui: &mut Ui) -> Nav {
@@ -94,6 +114,14 @@ fn view(app: &mut BestOfBurstApp, rv: &mut Review, ui: &mut Ui) -> Nav {
                 Key::Z => big = !big,
                 Key::R => rv.rotate(view_idx, 1),
                 Key::L => rv.rotate(view_idx, -1),
+                Key::T => {
+                    nav = toggle_separated(app, rv, view_idx);
+                    // The burst has changed: later keys wait for the next frame.
+                    if let Some(f) = &rv.focus {
+                        view_idx = f.view;
+                    }
+                    break;
+                }
                 Key::F => nav = rv.open_viewer(members.clone(), view_idx, Screen::Focus),
                 Key::Enter => nav = keep_and_next(rv),
                 Key::N => {
@@ -209,9 +237,13 @@ fn view(app: &mut BestOfBurstApp, rv: &mut Review, ui: &mut Ui) -> Nav {
         let (base, cmp_to, name) =
             if view_idx == keeper { (keeper, other, other_letter.to_string()) } else { (keeper, Some(view_idx), view_letter.to_string()) };
         ui.label(theme::mono(format!("Keeper {keeper_letter} vs {name}"), 10.5, p.muted));
-        for (title, v, o, d) in rv.component_rows(base, cmp_to, &name) {
-            theme::ruler(ui, p, title, v, o, &d);
-        }
+        // On a short window the rulers scroll in what the decision buttons leave free.
+        let room = (ui.available_height() - BUTTONS_H).max(60.0);
+        egui::ScrollArea::vertical().id_salt("focus_rulers").max_height(room).show(ui, |ui| {
+            for (title, v, o, d) in rv.component_rows(base, cmp_to, &name) {
+                theme::ruler(ui, p, title, v, o, &d);
+            }
+        });
         ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
             let w = ui.available_width();
             if theme::button(ui, "Keep & next", Some("enter"), Btn::Primary, 64.0, Some(w), true).clicked() {
@@ -230,6 +262,16 @@ fn view(app: &mut BestOfBurstApp, rv: &mut Review, ui: &mut Ui) -> Nav {
                     rv.set_status(view_idx, Some(Status::Reject));
                 }
             });
+            ui.add_space(4.0);
+            let (label, on) = rv.burst_action(view_idx);
+            if theme::button(ui, label, Some("T"), Btn::OnDark, 44.0, Some(w), on)
+                .on_hover_text("Taken out, a photo no longer competes with the rest of its burst: both can be keepers.")
+                .clicked()
+            {
+                nav = toggle_separated(app, rv, view_idx);
+                ui.ctx().request_repaint();
+                return;
+            }
             ui.add_space(4.0);
             let target = if view_idx == keeper { other } else { Some(view_idx) };
             let target_letter = if view_idx == keeper { other_letter } else { view_letter };

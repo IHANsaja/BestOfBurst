@@ -53,7 +53,7 @@ pub fn show(app: &mut BestOfBurstApp, ui: &mut Ui) {
 
         let mut go = false;
         ui.horizontal(|ui| {
-            if theme::button(ui, "Activate", Some("↵"), Btn::Primary, 52.0, Some(220.0), !app.activate_input.trim().is_empty()).clicked() {
+            if theme::button(ui, "Activate", Some("enter"), Btn::Primary, 52.0, Some(220.0), !app.activate_input.trim().is_empty()).clicked() {
                 go = true;
             }
             ui.add_space(14.0);

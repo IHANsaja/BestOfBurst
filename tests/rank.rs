@@ -284,6 +284,42 @@ fn state_round_trip_and_safe_save() {
 }
 
 #[test]
+fn a_photo_taken_out_of_a_burst_stands_alone() {
+    let dir = scratch("separate");
+    let out = dir.join("_bestofburst");
+    let mut s = fake_state(&dir);
+    for (k, f) in s.files.values_mut().filter(|f| f.is_done()).enumerate() {
+        f.dhash = Some(format!("{A:016x}"));
+        f.capture_ms = Some(k as i64 * 500);
+    }
+    let rank_it = |s: &State| rank::rank(s, Preset::General, Keep::Count(1), 1);
+    let before = rank_it(&s);
+    assert_eq!(before.summary.groups, 1);
+    let burst = before.entries.iter().find(|e| e.ok).unwrap().group;
+    let keeper = before.entries.iter().find(|e| e.status == Status::Pick).unwrap().path.clone();
+
+    // Taking out the keeper: it stands alone, the rest stay together under the same number and
+    // still get their guaranteed keeper.
+    s.separated.insert(keeper.clone());
+    s.save(&out).unwrap();
+    let (s2, _) = State::load(&dir, &out).unwrap();
+    assert_eq!(s2, s);
+    let r = rank_it(&s2);
+    assert_eq!(r.summary.groups, 2);
+    let alone = r.entries.iter().find(|e| e.path == keeper).unwrap();
+    assert_eq!(alone.group_size, 1);
+    assert!(r.entries.iter().all(|e| e.path == keeper || e.group != alone.group));
+    let rest: Vec<_> = r.entries.iter().filter(|e| e.group == burst).collect();
+    assert_eq!(rest.len(), 2);
+    assert!(rest.iter().all(|e| e.group_size == 2));
+    assert_eq!(rest.iter().filter(|e| e.status == Status::Pick).count(), 1);
+
+    // Putting it back restores the burst.
+    s.separated.clear();
+    assert_eq!(rank_it(&s).summary.groups, 1);
+}
+
+#[test]
 fn overrides_apply_and_survive_restart() {
     let dir = scratch("overrides");
     let out = dir.join("_bestofburst");

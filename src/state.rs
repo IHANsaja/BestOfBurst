@@ -1,6 +1,6 @@
 //! `state.json`: one entry per file plus the last ranking and the user's overrides.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
@@ -104,6 +104,9 @@ pub struct State {
     /// Display only: delivered files are never rotated.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub rotations: BTreeMap<String, u8>,
+    /// Relative paths the user took out of their burst: each stands as a moment of its own.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub separated: BTreeSet<String>,
 }
 
 pub fn now_string() -> String {
@@ -122,6 +125,7 @@ impl State {
             last_rank: None,
             overrides: BTreeMap::new(),
             rotations: BTreeMap::new(),
+            separated: BTreeSet::new(),
         }
     }
 

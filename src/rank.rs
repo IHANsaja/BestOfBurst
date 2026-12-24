@@ -2,7 +2,7 @@
 //! Reads only what `state.json` stores, so re-ranking takes seconds.
 
 use std::cmp::Ordering;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::analyze::{hamming, Metrics};
 use crate::faces::{Face, MAIN_FACE_SHARE};
@@ -218,6 +218,8 @@ pub struct Entry {
     pub capture_ms: i64,
     pub group: u64,
     pub group_size: usize,
+    /// Frames of this moment as shot, counting any the user took out of the group since.
+    pub shot_size: usize,
     pub reasons: Vec<String>,
     /// sharpness, exposure, contrast, noise, color, each 0..1.
     pub components: [f32; 5],
@@ -251,6 +253,7 @@ impl Entry {
             capture_ms,
             group: 0,
             group_size: 1,
+            shot_size: 1,
             reasons: Vec::new(),
             components: [0.0; 5],
             score: 0.0,
@@ -366,6 +369,34 @@ pub fn group_entries(e: &mut [Entry]) {
     let mut sizes: BTreeMap<u64, usize> = BTreeMap::new();
     for x in e.iter() {
         *sizes.entry(x.group).or_default() += 1;
+    }
+    for x in e.iter_mut() {
+        x.group_size = sizes.get(&x.group).copied().unwrap_or(1);
+        x.shot_size = x.group_size;
+    }
+}
+
+/// Step 1b: photos the user took out of their burst become groups of their own. Every other
+/// photo keeps its group number, and what is left of a burst keeps its guaranteed keeper.
+pub fn separate(e: &mut [Entry], separated: &BTreeSet<String>) {
+    if separated.is_empty() {
+        return;
+    }
+    let mut next = e.iter().map(|x| x.group + 1).max().unwrap_or(0);
+    let mut sizes: BTreeMap<u64, usize> = BTreeMap::new();
+    for x in e.iter() {
+        *sizes.entry(x.group).or_default() += 1;
+    }
+    for x in e.iter_mut().filter(|x| x.ok && separated.contains(&x.path)) {
+        let left = sizes.entry(x.group).or_default();
+        if *left < 2 {
+            continue;
+        }
+        *left -= 1;
+        sizes.insert(next, 1);
+        x.group = next;
+        x.shot_size = 1;
+        next += 1;
     }
     for x in e.iter_mut() {
         x.group_size = sizes.get(&x.group).copied().unwrap_or(1);
@@ -651,13 +682,13 @@ pub fn select(e: &mut [Entry], target: usize, max_per_group: usize) {
     for g in groups.values_mut() {
         g.sort_by(|&a, &b| better_in_group(&e[a], &e[b]));
     }
-    let mut picks: Vec<usize> = groups.values().map(|g| g[0]).filter(|&i| e[i].group_size >= SURE_GROUP_MIN).collect();
+    let mut picks: Vec<usize> = groups.values().map(|g| g[0]).filter(|&i| e[i].shot_size >= SURE_GROUP_MIN).collect();
     for round in 0..max_per_group.max(1) {
         if picks.len() >= target {
             break;
         }
         let mut tier: Vec<usize> =
-            groups.values().filter_map(|g| g.get(round).copied()).filter(|i| !(round == 0 && e[*i].group_size >= SURE_GROUP_MIN)).collect();
+            groups.values().filter_map(|g| g.get(round).copied()).filter(|i| !(round == 0 && e[*i].shot_size >= SURE_GROUP_MIN)).collect();
         tier.sort_by(|&a, &b| better(&e[a], &e[b]));
         for i in tier {
             if picks.len() >= target {
@@ -760,6 +791,7 @@ pub fn rank(state: &State, preset: Preset, keep: Keep, max_per_group: usize) -> 
     let target = keep.target(analyzed);
     let w = preset.weights();
     group_entries(&mut e);
+    separate(&mut e, &state.separated);
     apply_rejects(&mut e);
     eye_check(&mut e);
     score_entries(&mut e, &w);

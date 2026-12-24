@@ -2,7 +2,7 @@
 //! the contact sheet (screen 3): timeline histogram, time rows of six marked frames and the side
 //! panel with Glim, the close-call count and the selected frame.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
@@ -95,6 +95,9 @@ pub enum Nav {
     Corner,
 }
 
+/// What undo and redo step through: the overrides and the photos taken out of their burst.
+type Choices = (BTreeMap<String, String>, BTreeSet<String>);
+
 pub struct Review {
     pub state: State,
     pub input: PathBuf,
@@ -114,8 +117,8 @@ pub struct Review {
     items_dirty: bool,
     visible_rows: std::ops::Range<usize>,
     scroll_to: Option<usize>,
-    undo: Vec<BTreeMap<String, String>>,
-    redo: Vec<BTreeMap<String, String>>,
+    undo: Vec<Choices>,
+    redo: Vec<Choices>,
     dirty_since: Option<Instant>,
     pub focus: Option<FocusState>,
     pub cmp: Option<CompareState>,
@@ -408,7 +411,7 @@ impl Review {
     }
 
     fn push_undo(&mut self) {
-        self.undo.push(self.state.overrides.clone());
+        self.undo.push((self.state.overrides.clone(), self.state.separated.clone()));
         if self.undo.len() > UNDO_STEPS {
             self.undo.remove(0);
         }
@@ -417,16 +420,95 @@ impl Review {
 
     pub fn undo(&mut self) {
         if let Some(prev) = self.undo.pop() {
-            self.redo.push(std::mem::replace(&mut self.state.overrides, prev));
-            self.apply_overrides();
+            let now = self.restore(prev);
+            self.redo.push(now);
         }
     }
 
     pub fn redo(&mut self) {
         if let Some(next) = self.redo.pop() {
-            self.undo.push(std::mem::replace(&mut self.state.overrides, next));
-            self.apply_overrides();
+            let now = self.restore(next);
+            self.undo.push(now);
         }
+    }
+
+    /// Swap in an undo step; returns the choices it replaced.
+    fn restore(&mut self, (overrides, separated): Choices) -> Choices {
+        let overrides = std::mem::replace(&mut self.state.overrides, overrides);
+        let separated = std::mem::replace(&mut self.state.separated, separated);
+        if separated == self.state.separated {
+            self.apply_overrides();
+        } else {
+            self.regroup();
+            // The loupe stays on its photo, whichever group that is in now.
+            if let Some(f) = &mut self.focus {
+                f.group = self.ranking.entries[f.view].group;
+            }
+        }
+        (overrides, separated)
+    }
+
+    /// Rank again after a photo left or rejoined its burst, drawing on the marks that change.
+    fn regroup(&mut self) {
+        let before: Vec<Status> = self.ranking.entries.iter().map(|e| e.effective()).collect();
+        self.rerank();
+        let now = Instant::now();
+        for (i, e) in self.ranking.entries.iter().enumerate() {
+            if e.effective() != before[i] {
+                self.mark_anim.insert(i, now);
+            }
+        }
+    }
+
+    /// The user took this photo out of its burst.
+    pub fn is_separated(&self, idx: usize) -> bool {
+        self.state.separated.contains(&self.ranking.entries[idx].path)
+    }
+
+    /// The burst button for a photo: its label, and whether it does anything.
+    pub fn burst_action(&self, idx: usize) -> (&'static str, bool) {
+        if self.is_separated(idx) {
+            ("Put back in burst", true)
+        } else {
+            ("Take out of burst", self.ranking.entries[idx].group_size > 1)
+        }
+    }
+
+    /// Take one photo out of its burst so it is judged on its own, or put it back. Returns what
+    /// happened in words; `None` when the photo is not in a burst.
+    pub fn toggle_separated(&mut self, idx: usize) -> Option<String> {
+        if !self.burst_action(idx).1 {
+            return None;
+        }
+        self.push_undo();
+        let path = self.ranking.entries[idx].path.clone();
+        let old_group = self.ranking.entries[idx].group;
+        let back = self.state.separated.remove(&path);
+        if !back {
+            self.state.separated.insert(path.clone());
+        }
+        self.regroup();
+        if !back && self.ranking.entries[idx].override_status == Some(Status::Pick) {
+            // Circling this photo had turned the burst's own keeper into a maybe: give it back.
+            let e = &self.ranking.entries;
+            let rest = self.members(old_group);
+            if !rest.iter().any(|&i| e[i].effective() == Status::Pick) {
+                let own = rest.iter().find(|&&i| e[i].status == Status::Pick && e[i].override_status == Some(Status::Maybe));
+                if let Some(p) = own.map(|&i| e[i].path.clone()) {
+                    self.state.overrides.remove(&p);
+                    self.apply_overrides();
+                }
+            }
+        }
+        self.rebuild_items();
+        self.scroll_to = self.items.iter().position(|it| it.idx == idx);
+        let e = &self.ranking.entries[idx];
+        let name = file_name(&path);
+        Some(if back {
+            format!("{name} is back in its burst")
+        } else {
+            format!("{name} is out of the burst and on its own now ({})", status_word(e.effective()))
+        })
     }
 
     /// Draw-on progress (0..1) of an entry's mark.
@@ -833,6 +915,11 @@ fn sheet(app: &mut BestOfBurstApp, rv: &mut Review, ui: &mut Ui) -> Nav {
                 Key::Num0 => sel.into_iter().for_each(|i| rv.set_status(i, None)),
                 Key::R => sel.into_iter().for_each(|i| rv.rotate(i, 1)),
                 Key::L => sel.into_iter().for_each(|i| rv.rotate(i, -1)),
+                Key::T => {
+                    if let Some(msg) = sel.and_then(|i| rv.toggle_separated(i)) {
+                        app.flash(msg, false);
+                    }
+                }
                 Key::F => {
                     if let Some(i) = sel {
                         let list = rv.items.iter().map(|it| it.idx).collect();
@@ -1331,6 +1418,20 @@ fn detail(rv: &mut Review, app: &mut BestOfBurstApp, ui: &mut Ui, p: Pal) -> Opt
             nav = Some(rv.open_viewer(list, idx, Screen::Review));
         }
     });
+    ui.scope(|ui| {
+        ui.visuals_mut().override_text_color = Some(p.on_surface);
+        let (label, on) = rv.burst_action(idx);
+        if theme::button(ui, label, Some("T"), Btn::MonoSmall, 40.0, Some(full), on)
+            .on_hover_text("Taken out, a photo no longer competes with the rest of its burst: both can be keepers.")
+            .clicked()
+        {
+            if let Some(msg) = rv.toggle_separated(idx) {
+                app.flash(msg, false);
+            }
+        }
+    });
+    // Regrouping changes what the rest of the panel shows.
+    let e = rv.ranking.entries[idx].clone();
     ui.add_space(10.0);
     if e.ok {
         let keeper = rv.keeper_of(e.group);

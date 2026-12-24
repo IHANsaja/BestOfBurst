@@ -10,6 +10,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use bestofburst::engine::{self, RunConfig};
+use bestofburst::license::{Edition, License};
 use bestofburst::rank::{Keep, Status};
 use bestofburst::ui::app::{BestOfBurstApp, Screen};
 use common::*;
@@ -31,6 +32,19 @@ fn shoot(dir: &Path) {
             t += 1;
         }
     }
+}
+
+/// The app as a customer with a license sees it. The license is a stand-in set on the test's own
+/// app object, so the tests need no real key; the check itself is not involved.
+fn licensed(cc: &eframe::CreationContext<'_>, folder: Option<PathBuf>) -> BestOfBurstApp {
+    let mut app = BestOfBurstApp::new(cc, None);
+    app.license = Some(License { edition: Edition::Standard, expires_day: None, node_locked: false, machine: [0; 8] });
+    app.screen = Screen::Start;
+    if let Some(f) = folder {
+        app.screen = Screen::Home;
+        app.choose_folder(f, &cc.egui_ctx);
+    }
+    app
 }
 
 fn settle(h: &mut Harness<'_, BestOfBurstApp>, until: impl Fn(&BestOfBurstApp) -> bool) {
@@ -78,7 +92,7 @@ fn window_flow() {
 
     let folder = dir.clone();
     let mut h =
-        Harness::builder().with_size(egui::vec2(1440.0, 900.0)).wgpu().build_eframe(move |cc| BestOfBurstApp::new(cc, Some(folder)));
+        Harness::builder().with_size(egui::vec2(1440.0, 900.0)).wgpu().build_eframe(move |cc| licensed(cc, Some(folder)));
 
     // Home: counts arrive from a background scan; nothing new -> open the contact sheet.
     settle(&mut h, |a| a.folder_info.is_some());
@@ -134,6 +148,47 @@ fn window_flow() {
     settle(&mut h, |_| true);
     assert!(h.state().review.as_ref().unwrap().state.overrides.is_empty());
 
+    // T takes the selected photo out of its burst, T again puts it back; undo steps through both.
+    let sizes = |h: &Harness<'_, BestOfBurstApp>| {
+        let rv = h.state().review.as_ref().unwrap();
+        (rv.ranking.entries[sel].group_size, rv.members(group).len())
+    };
+    h.state_mut().review.as_mut().unwrap().selected = Some(sel);
+    h.key_press(Key::T);
+    settle(&mut h, |_| true);
+    assert_eq!(sizes(&h), (1, 2));
+    assert_eq!(h.state().review.as_ref().unwrap().selected, Some(sel));
+    snapshot(&mut h, "3b_taken_out");
+    h.key_press(Key::T);
+    settle(&mut h, |_| true);
+    assert_eq!(sizes(&h), (3, 3));
+    h.key_press_modifiers(egui::Modifiers::COMMAND, Key::Z);
+    settle(&mut h, |_| true);
+    assert_eq!(sizes(&h), (1, 2));
+    // The same in the loupe; undoing while looking at the lone photo follows it into the burst.
+    h.state_mut().review.as_mut().unwrap().selected = Some(sel);
+    h.key_press(Key::Space);
+    settle(&mut h, |a| a.screen == Screen::Focus);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, Key::Z);
+    settle(&mut h, |_| true);
+    assert_eq!(sizes(&h), (3, 3));
+    assert_eq!(h.state().review.as_ref().unwrap().focus.as_ref().unwrap().group, group);
+    h.get_by_label("Take out of burst").click();
+    settle(&mut h, |_| true);
+    assert_eq!(sizes(&h), (1, 2));
+    assert_eq!(screen(&h), Screen::Focus);
+    snapshot(&mut h, "3c_focus_taken_out");
+    // Two left: taking out one more leaves nothing to compare.
+    h.key_press(Key::T);
+    settle(&mut h, |a| a.screen == Screen::Review);
+    assert_eq!(screen(&h), Screen::Review);
+    assert_eq!(sizes(&h), (1, 1));
+    for _ in 0..2 {
+        h.key_press_modifiers(egui::Modifiers::COMMAND, Key::Z);
+        settle(&mut h, |_| true);
+    }
+    assert_eq!(sizes(&h), (3, 3));
+
     // Night table.
     h.get_by_label("Night table").click();
     h.key_press(Key::Num4);
@@ -148,6 +203,14 @@ fn window_flow() {
     std::thread::sleep(Duration::from_millis(500));
     settle(&mut h, |_| true);
     snapshot(&mut h, "5_focus");
+    // The size the window opens at, and the smallest it can be.
+    for (w, t, name) in [(1360.0, 860.0, "5c_focus_default"), (1100.0, 700.0, "5d_focus_small")] {
+        h.set_size(egui::vec2(w, t));
+        settle(&mut h, |_| true);
+        snapshot(&mut h, name);
+    }
+    h.set_size(egui::vec2(1440.0, 900.0));
+    settle(&mut h, |_| true);
     h.key_press(Key::ArrowRight);
     settle(&mut h, |_| true);
     snapshot(&mut h, "5b_focus_b");
@@ -247,7 +310,7 @@ fn find_originals_flow() {
 
     let folder = dir.clone();
     let mut h =
-        Harness::builder().with_size(egui::vec2(1440.0, 900.0)).wgpu().build_eframe(move |cc| BestOfBurstApp::new(cc, Some(folder)));
+        Harness::builder().with_size(egui::vec2(1440.0, 900.0)).wgpu().build_eframe(move |cc| licensed(cc, Some(folder)));
     settle(&mut h, |a| a.folder_info.is_some());
     h.key_press(Key::Enter);
     settle(&mut h, |a| a.screen == Screen::Review);
@@ -278,10 +341,24 @@ fn find_originals_flow() {
     assert_eq!(screen(&h), Screen::Review);
 }
 
+/// Without a license the window shows the activation screen and nothing else.
+#[test]
+fn without_a_license_only_the_gate_shows() {
+    let mut h = Harness::builder().with_size(egui::vec2(1440.0, 900.0)).wgpu().build_eframe(|cc| {
+        let mut app = BestOfBurstApp::new(cc, None);
+        app.license = None;
+        app
+    });
+    h.state_mut().screen = Screen::Home;
+    settle(&mut h, |_| true);
+    assert_eq!(screen(&h), Screen::Activate);
+    snapshot(&mut h, "00_activate");
+}
+
 /// Without a folder the window opens on the start page, with both tools one key away.
 #[test]
 fn start_page_offers_both_tools() {
-    let mut h = Harness::builder().with_size(egui::vec2(1440.0, 900.0)).wgpu().build_eframe(|cc| BestOfBurstApp::new(cc, None));
+    let mut h = Harness::builder().with_size(egui::vec2(1440.0, 900.0)).wgpu().build_eframe(|cc| licensed(cc, None));
     settle(&mut h, |_| true);
     assert_eq!(screen(&h), Screen::Start);
     snapshot(&mut h, "0_start");

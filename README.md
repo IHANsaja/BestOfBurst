@@ -92,6 +92,7 @@ Every decision is a hand-drawn mark, readable at a glance, like grease pencil on
 ## Features
 
 - **Burst stacking**: photos of the same moment are grouped, even when you return to the same pose a minute later. By default only the best frame of each moment becomes a keeper.
+- **Take a photo out of a burst**: press **T** when a photo deserves to stand on its own. It stops competing with the rest of the burst, so both can be keepers; **T** again puts it back.
 - **Sharp where it matters**: within a burst, frames are compared on the subject, so a busy background never beats a sharp face.
 - **Honest set-asides**: out of focus or shaken, blown highlights, too dark, flat. Every reason is shown, and you can overrule any decision.
 - **Blinks, not poses**: faces are found in every photo and their eyes measured with Google's MediaPipe face landmark model (2.8 MB, built in, runs offline). Eyes shut in one frame while they are open in the rest of the burst, or on one person while everyone else's are open, are a blink: that frame is set aside when the moment has a cleaner one. Eyes held shut through the burst, or shut by most of the people together (a prayer, a kiss, a laugh), are a pose and are left alone.
@@ -144,6 +145,7 @@ If an add-on is missing, BestOfBurst tells you which one to get from the Microso
 | | N | Next close call |
 | | C | Compare |
 | | G | Spread out or stack this burst |
+| | T | Take this photo out of its burst, or put it back (also in the loupe) |
 | | 1 / 2 / 3 / 4 | Keepers / Maybe / Set aside / All |
 | | Ctrl+E | Deliver |
 | | Ctrl+O | Find originals |
